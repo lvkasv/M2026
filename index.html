@@ -54,12 +54,15 @@
     width: 100%;
     min-height: 12em;
     padding: 10px 12px;
-    border: 1px solid #888;
+    border: 1px solid #ccc;
     border-radius: 6px;
     font: inherit;
-    resize: vertical;
+    line-height: 1.6;
+    resize: none;
+    overflow: hidden;
   }
-  .save { display: flex; align-items: center; gap: 12px; margin: 8px 0 2em; }
+  .save { display: flex; align-items: center; gap: 12px; margin: 8px 0 0; }
+  #person-box { margin-bottom: 2em; }
   .save p { margin: 0; }
   .error { color: #b00020; }
   .drop {
@@ -101,13 +104,13 @@
     </div>
     <section id="person" hidden>
       <h2 id="person-name"></h2>
+      <div id="person-box"></div>
       <label for="note" hidden>Text</label>
       <textarea id="note" placeholder="Sem napiš text…"></textarea>
       <div class="save">
         <button id="save" type="button">Uložit text</button>
         <p id="save-status" role="status"></p>
       </div>
-      <div id="person-box"></div>
     </section>
   </div>
 </main>
@@ -188,6 +191,15 @@ $("login").addEventListener("submit", async (e) => {
 let current = null;
 let savedNote = "";
 
+// Grow the text box with its content so the whole text shows and the page scrolls instead.
+function fitNote() {
+  const note = $("note");
+  note.style.height = "auto";
+  note.style.height = `${note.scrollHeight + 2}px`;
+}
+$("note").addEventListener("input", fitNote);
+window.addEventListener("resize", fitNote);
+
 async function openApp() {
   $("login").hidden = true;
   $("app").hidden = false;
@@ -201,6 +213,7 @@ async function selectPerson(slug) {
   $("person").hidden = false;
   $("person-name").textContent = PEOPLE.find(([s]) => s === slug)[1];
   $("note").value = savedNote = "";
+  fitNote();
   $("note").disabled = true;
   $("save-status").textContent = "Načítám…";
   const refresh = createUploader($("person-box"), `${slug}/`);
@@ -209,6 +222,9 @@ async function selectPerson(slug) {
   const [row] = await res.json();
   $("note").value = savedNote = row?.body || "";
   $("note").disabled = false;
+  fitNote();
+  // The page scrollbar appearing narrows the box, so measure once more after layout.
+  requestAnimationFrame(fitNote);
   $("save-status").textContent = "";
 }
 
