@@ -44,7 +44,12 @@
   button:disabled { opacity: 0.5; cursor: default; }
   :focus-visible { outline: 3px solid #1a5fd6; outline-offset: 2px; }
   .login { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 30vh; }
-  .top { display: flex; justify-content: flex-end; margin-bottom: 1.5em; }
+  .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 1.5em; }
+  .people { display: flex; flex-wrap: wrap; gap: 8px; }
+  .people button { background: #fff; color: #000; }
+  .people button[aria-pressed=true] { background: #000; color: #fff; }
+  #person { margin-bottom: 2.5em; }
+  #person h2 { margin-top: 0; }
   .error { color: #b00020; }
   .drop {
     display: block;
@@ -79,16 +84,18 @@
   </form>
 
   <div id="app" hidden>
-    <div class="top"><button id="logout" class="link" type="button">Odhlásit</button></div>
+    <div class="top">
+      <nav id="people" class="people" aria-label="Lidé"></nav>
+      <button id="logout" class="link" type="button">Odhlásit</button>
+    </div>
+    <section id="person" hidden>
+      <h2 id="person-name"></h2>
+      <div id="person-box"></div>
+    </section>
     <div id="text"></div>
 
     <h2>Soubory PDF</h2>
-    <label id="drop" class="drop">
-      <input id="file" type="file" accept="application/pdf,.pdf" multiple>
-      Přetáhni sem PDF, nebo klikni a vyber soubor (max 20 MB)
-    </label>
-    <p id="status" role="status"></p>
-    <ul id="files"></ul>
+    <div id="general-box"></div>
   </div>
 </main>
 
@@ -100,6 +107,8 @@ const SUPABASE_KEY = "sb_publishable_PZGuSe7ludLhCqCNp0JK6g_RnN5E-IX";
 const SHARED_EMAIL = "vstup@example.com";
 const BUCKET = "files";
 const MAX_SIZE = 20 * 1024 * 1024;
+// Each person's files live in their own folder in the bucket.
+const PEOPLE = [["david", "David"], ["lukas", "Lukáš"], ["bara", "Bára"], ["simona", "Simona"], ["alexej", "Alexej"]];
 
 const $ = (id) => document.getElementById(id);
 let token = null;
@@ -163,10 +172,13 @@ $("login").addEventListener("submit", async (e) => {
   }
 });
 
+let refreshGeneral = null;
+
 async function openApp() {
   $("login").hidden = true;
   $("app").hidden = false;
-  await Promise.all([loadText(), loadFiles()]);
+  refreshGeneral ||= createUploader($("general-box"), "");
+  await Promise.all([loadText(), refreshGeneral()]);
 }
 
 async function loadText() {
@@ -191,14 +203,14 @@ function formatSize(bytes) {
   return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} kB`;
 }
 
-async function loadFiles() {
+async function loadFiles(prefix, list) {
   const res = await api(`/storage/v1/object/list/${BUCKET}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prefix: "", limit: 1000, sortBy: { column: "created_at", order: "desc" } }),
+    body: JSON.stringify({ prefix, limit: 1000, sortBy: { column: "created_at", order: "desc" } }),
   });
+  // Folders come back without an id; skip them so the general list shows only its own files.
   const items = (await res.json()).filter((f) => f.id && f.name.toLowerCase().endsWith(".pdf"));
-  const list = $("files");
   list.replaceChildren();
   if (!items.length) {
     const li = document.createElement("li");
@@ -212,7 +224,7 @@ async function loadFiles() {
     btn.type = "button";
     btn.className = "link";
     btn.textContent = displayName(f.name);
-    btn.addEventListener("click", () => download(f.name, btn));
+    btn.addEventListener("click", () => download(prefix + f.name, btn));
     const meta = document.createElement("small");
     meta.textContent = `${formatSize(f.metadata?.size || 0)} · ${new Date(f.created_at).toLocaleDateString("cs-CZ")}`;
     li.append(btn, meta);
@@ -220,18 +232,18 @@ async function loadFiles() {
   }
 }
 
-async function download(name, btn) {
+async function download(path, btn) {
   btn.disabled = true;
   try {
-    const res = await api(`/storage/v1/object/authenticated/${BUCKET}/${encodeURIComponent(name)}`);
+    const res = await api(`/storage/v1/object/authenticated/${BUCKET}/${path.split("/").map(encodeURIComponent).join("/")}`);
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement("a");
     a.href = url;
-    a.download = displayName(name);
+    a.download = displayName(path.split("/").pop());
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   } catch (err) {
-    if (err.message !== "unauthorized") $("status").textContent = "Stažení se nepovedlo.";
+    if (err.message !== "unauthorized") alert("Stažení se nepovedlo.");
     console.error(err);
   } finally {
     btn.disabled = false;
@@ -243,8 +255,7 @@ function safeName(name) {
   return `${Date.now()}-${base.replace(/^-+|-+$/g, "") || "soubor.pdf"}`;
 }
 
-async function upload(files) {
-  const status = $("status");
+async function upload(files, prefix, status, refresh) {
   const pdfs = [...files].filter((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name));
   if (pdfs.length < files.length) return void (status.textContent = "Nahrávat jde jen PDF.");
   const big = pdfs.find((f) => f.size > MAX_SIZE);
@@ -255,7 +266,7 @@ async function upload(files) {
     let name = safeName(f.name);
     if (!/\.pdf$/i.test(name)) name += ".pdf";
     try {
-      await api(`/storage/v1/object/${BUCKET}/${encodeURIComponent(name)}`, {
+      await api(`/storage/v1/object/${BUCKET}/${prefix}${encodeURIComponent(name)}`, {
         method: "POST",
         headers: { "Content-Type": "application/pdf", "x-upsert": "false" },
         body: f,
@@ -265,29 +276,64 @@ async function upload(files) {
       if (err.message === "unauthorized") return;
       status.textContent = `${f.name} se nepovedlo nahrát.`;
       console.error(err);
-      await loadFiles();
+      await refresh();
       return;
     }
   }
   status.textContent = done === 1 ? "Soubor je nahraný." : `Nahráno souborů: ${done}.`;
-  await loadFiles();
+  await refresh();
 }
 
-const drop = $("drop");
-$("file").addEventListener("change", (e) => {
-  upload(e.target.files);
-  e.target.value = "";
-});
-drop.addEventListener("dragover", (e) => {
-  e.preventDefault();
-  drop.classList.add("over");
-});
-drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-drop.addEventListener("drop", (e) => {
-  e.preventDefault();
-  drop.classList.remove("over");
-  upload(e.dataTransfer.files);
-});
+// Builds a drop zone, status line and file list for one folder; returns a function that reloads the list.
+function createUploader(container, prefix) {
+  const drop = document.createElement("label");
+  drop.className = "drop";
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "application/pdf,.pdf";
+  input.multiple = true;
+  drop.append(input, "Přetáhni sem PDF, nebo klikni a vyber soubor (max 20 MB)");
+  const status = document.createElement("p");
+  status.setAttribute("role", "status");
+  const list = document.createElement("ul");
+  container.replaceChildren(drop, status, list);
+
+  const refresh = () => loadFiles(prefix, list);
+  input.addEventListener("change", () => {
+    upload(input.files, prefix, status, refresh);
+    input.value = "";
+  });
+  drop.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    drop.classList.add("over");
+  });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    drop.classList.remove("over");
+    upload(e.dataTransfer.files, prefix, status, refresh);
+  });
+  return refresh;
+}
+
+for (const [slug, label] of PEOPLE) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = label;
+  btn.setAttribute("aria-pressed", "false");
+  btn.addEventListener("click", () => {
+    const open = btn.getAttribute("aria-pressed") === "true";
+    for (const b of $("people").children) b.setAttribute("aria-pressed", "false");
+    $("person").hidden = open;
+    if (open) return;
+    btn.setAttribute("aria-pressed", "true");
+    $("person-name").textContent = label;
+    createUploader($("person-box"), `${slug}/`)().catch((err) => {
+      if (err.message !== "unauthorized") console.error(err);
+    });
+  });
+  $("people").append(btn);
+}
 
 const saved = JSON.parse(sessionStorage.getItem("m2026") || "null");
 if (saved && saved.expires > Date.now() + 60000) {
