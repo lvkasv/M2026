@@ -56,8 +56,9 @@
     padding: 10px 12px;
     border: 1px solid #ccc;
     border-radius: 6px;
-    font: inherit;
-    line-height: 1.6;
+    font: 0.95rem/1.6 ui-monospace, Menlo, Consolas, monospace;
+    tab-size: 4;
+    white-space: pre-wrap;
     resize: none;
     overflow: hidden;
   }
@@ -85,7 +86,8 @@
     padding: 10px 0;
     border-bottom: 1px solid #ddd;
   }
-  li small { color: #555; white-space: nowrap; }
+  li small { color: #555; white-space: nowrap; margin-left: auto; }
+  li .delete { color: #b00020; }
 </style>
 </head>
 <body>
@@ -282,7 +284,12 @@ async function loadFiles(prefix, list) {
     btn.addEventListener("click", () => download(prefix + f.name, btn));
     const meta = document.createElement("small");
     meta.textContent = `${formatSize(f.metadata?.size || 0)} · ${new Date(f.created_at).toLocaleDateString("cs-CZ")}`;
-    li.append(btn, meta);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "link delete";
+    del.textContent = "Smazat";
+    del.addEventListener("click", () => remove(prefix + f.name, del, () => loadFiles(prefix, list)));
+    li.append(btn, meta, del);
     list.append(li);
   }
 }
@@ -303,6 +310,19 @@ async function download(path, btn) {
   } finally {
     btn.disabled = false;
   }
+}
+
+async function remove(path, btn, refresh) {
+  if (!confirm(`Opravdu smazat ${displayName(path.split("/").pop())}? Nejde to vrátit.`)) return;
+  btn.disabled = true;
+  try {
+    await api(`/storage/v1/object/${BUCKET}/${path.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" });
+  } catch (err) {
+    if (err.message === "unauthorized") return;
+    alert("Smazání se nepovedlo.");
+    console.error(err);
+  }
+  await refresh();
 }
 
 function safeName(name) {
