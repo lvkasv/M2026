@@ -48,8 +48,19 @@
   .people { display: flex; flex-wrap: wrap; gap: 8px; }
   .people button { background: #fff; color: #000; }
   .people button[aria-pressed=true] { background: #000; color: #fff; }
-  #person { margin-bottom: 2.5em; }
   #person h2 { margin-top: 0; }
+  textarea {
+    display: block;
+    width: 100%;
+    min-height: 12em;
+    padding: 10px 12px;
+    border: 1px solid #888;
+    border-radius: 6px;
+    font: inherit;
+    resize: vertical;
+  }
+  .save { display: flex; align-items: center; gap: 12px; margin: 8px 0 2em; }
+  .save p { margin: 0; }
   .error { color: #b00020; }
   .drop {
     display: block;
@@ -90,12 +101,14 @@
     </div>
     <section id="person" hidden>
       <h2 id="person-name"></h2>
+      <label for="note" hidden>Text</label>
+      <textarea id="note" placeholder="Sem napiš text…"></textarea>
+      <div class="save">
+        <button id="save" type="button">Uložit text</button>
+        <p id="save-status" role="status"></p>
+      </div>
       <div id="person-box"></div>
     </section>
-    <div id="text"></div>
-
-    <h2>Soubory PDF</h2>
-    <div id="general-box"></div>
   </div>
 </main>
 
@@ -107,7 +120,7 @@ const SUPABASE_KEY = "sb_publishable_PZGuSe7ludLhCqCNp0JK6g_RnN5E-IX";
 const SHARED_EMAIL = "vstup@example.com";
 const BUCKET = "files";
 const MAX_SIZE = 20 * 1024 * 1024;
-// Each person's files live in their own folder in the bucket.
+// Each person has their own folder in the bucket and their own row in person_text.
 const PEOPLE = [["david", "David"], ["lukas", "Lukáš"], ["bara", "Bára"], ["simona", "Simona"], ["alexej", "Alexej"]];
 
 const $ = (id) => document.getElementById(id);
@@ -172,27 +185,54 @@ $("login").addEventListener("submit", async (e) => {
   }
 });
 
-let refreshGeneral = null;
+let current = null;
+let savedNote = "";
 
 async function openApp() {
   $("login").hidden = true;
   $("app").hidden = false;
-  refreshGeneral ||= createUploader($("general-box"), "");
-  await Promise.all([loadText(), refreshGeneral()]);
+  await selectPerson(current || PEOPLE[0][0]);
 }
 
-async function loadText() {
-  const res = await api("/rest/v1/site_text?select=body&id=eq.1");
+async function selectPerson(slug) {
+  if (slug !== current && $("note").value !== savedNote && !confirm("Máš neuložený text. Opravdu přepnout?")) return;
+  current = slug;
+  for (const b of $("people").children) b.setAttribute("aria-pressed", String(b.dataset.slug === slug));
+  $("person").hidden = false;
+  $("person-name").textContent = PEOPLE.find(([s]) => s === slug)[1];
+  $("note").value = savedNote = "";
+  $("note").disabled = true;
+  $("save-status").textContent = "Načítám…";
+  const refresh = createUploader($("person-box"), `${slug}/`);
+  const [res] = await Promise.all([api(`/rest/v1/person_text?select=body&slug=eq.${slug}`), refresh()]);
+  if (slug !== current) return;
   const [row] = await res.json();
-  const box = $("text");
-  box.replaceChildren();
-  for (const line of (row?.body || "").split("\n")) {
-    if (!line.trim()) continue;
-    const p = document.createElement("p");
-    p.textContent = line;
-    box.append(p);
-  }
+  $("note").value = savedNote = row?.body || "";
+  $("note").disabled = false;
+  $("save-status").textContent = "";
 }
+
+$("save").addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  const slug = current;
+  const body = $("note").value;
+  btn.disabled = true;
+  $("save-status").textContent = "Ukládám…";
+  try {
+    await api("/rest/v1/person_text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({ slug, body, updated_at: new Date().toISOString() }),
+    });
+    if (slug === current) savedNote = body;
+    $("save-status").textContent = "Uloženo.";
+  } catch (err) {
+    if (err.message !== "unauthorized") $("save-status").textContent = "Uložení se nepovedlo.";
+    console.error(err);
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 // Stored names are "<timestamp>-<safe name>"; show only the readable part.
 function displayName(name) {
@@ -209,8 +249,7 @@ async function loadFiles(prefix, list) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prefix, limit: 1000, sortBy: { column: "created_at", order: "desc" } }),
   });
-  // Folders come back without an id; skip them so the general list shows only its own files.
-  const items = (await res.json()).filter((f) => f.id && f.name.toLowerCase().endsWith(".pdf"));
+    const items = (await res.json()).filter((f) => f.id && f.name.toLowerCase().endsWith(".pdf"));
   list.replaceChildren();
   if (!items.length) {
     const li = document.createElement("li");
@@ -320,16 +359,12 @@ for (const [slug, label] of PEOPLE) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.textContent = label;
+  btn.dataset.slug = slug;
   btn.setAttribute("aria-pressed", "false");
   btn.addEventListener("click", () => {
-    const open = btn.getAttribute("aria-pressed") === "true";
-    for (const b of $("people").children) b.setAttribute("aria-pressed", "false");
-    $("person").hidden = open;
-    if (open) return;
-    btn.setAttribute("aria-pressed", "true");
-    $("person-name").textContent = label;
-    createUploader($("person-box"), `${slug}/`)().catch((err) => {
-      if (err.message !== "unauthorized") console.error(err);
+    selectPerson(slug).catch((err) => {
+      if (err.message !== "unauthorized") $("save-status").textContent = "Načtení se nepovedlo.";
+      console.error(err);
     });
   });
   $("people").append(btn);
